@@ -1,0 +1,7 @@
+DOCS
+
+- Slocum glider AUV model is from PROJECT DAVE : https://github.com/Field-Robotics-Lab/dave/tree/master/models/dave_robot_models/models/glider_slocum
+
+- CUDEM tiff file is from NOAA National centers for environmental information bathymetric data viewer https://www.ncei.noaa.gov/maps/bathymetry/?xmax=-109.816&xmin=-109.976&ymax=22.898&ymin=22.766
+
+- seafloor texture comes from DAVE PROJECT

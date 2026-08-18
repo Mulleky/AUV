@@ -1,0 +1,16 @@
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/launch/axial_seamount.launch.py
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/ament_index/resource_index/package_run_dependencies/auv_sim
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/ament_index/resource_index/parent_prefix_path/auv_sim
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/environment/ament_prefix_path.sh
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/environment/ament_prefix_path.dsv
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/environment/path.sh
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/environment/path.dsv
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/local_setup.bash
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/local_setup.sh
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/local_setup.zsh
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/local_setup.dsv
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/package.dsv
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/ament_index/resource_index/packages/auv_sim
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/cmake/auv_simConfig.cmake
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/cmake/auv_simConfig-version.cmake
+/home/carlos/dev/AUV/ros2_ws/install/auv_sim/share/auv_sim/package.xml
