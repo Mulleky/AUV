@@ -1,0 +1,40 @@
+# ROS 2 / colcon build products
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Local Python environments and caches
+.venv/
+venv/
+ros2_ws/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# CMake and compiled Gazebo plugin products
+plugins/*/build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+*.o
+*.so
+
+# ROS bag recordings and PX4 logs
+rosbags/
+**/rosbag/
+*.db3
+*.mcap
+*.ulg
+
+# IDE and editor-local files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS-generated files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,2599 @@
+AUV 3D ENVIRONMENTAL MONITORING
+STEP-BY-STEP MANUAL IMPLEMENTATION PLAN
+=======================================
+
+CURRENT IMPLEMENTATION STATUS (2026-08-22)
+------------------------------------------
+
+The temperature-only Gazebo/ROS 2 integration is implemented. Machine
+learning and every non-temperature environmental field are intentionally
+deferred.
+
+Implemented packages:
+
+    auv_environmental_interfaces
+        msg/TemperatureSample.msg
+        srv/QueryTemperature.srv
+
+    auv_environmental_fields
+        terrain-aware temperature generation
+        environmental_field_server
+        temperature_sensor
+        temperature_visualizer
+        temperature_environment.launch.py
+
+The Axial Seamount mesh is transformed into the Gazebo ENU world frame using
+the model's +2250 m Z offset. Its measured bounds are approximately:
+
+    x: -249.956016 to 249.999059 m
+    y: -249.910670 to 249.946288 m
+    seabed: -54.824774 to -6.873283 m
+    water surface: 0 m
+
+The field grid covers this complete footprint at a target resolution of
+2 x 2 x 1 m. The exact endpoints are retained, so effective spacing can be
+slightly smaller. A saved 2.5D terrain surface and water mask prevent queries
+inside the seafloor.
+
+Runtime interfaces:
+
+    Gazebo odometry (ENU):
+        /model/glider_slocum/odometry
+
+    Ground-truth query service (sensor/debug use only):
+        /environment/query_temperature
+
+    Local sensor measurement (autonomy-facing):
+        /auv/environment/temperature_sample
+
+    RViz debugging topics:
+        /environment/temperature_ground_truth
+        /environment/temperature_markers
+        /auv/environment/temperature_trail
+
+    Camera topics bridged from Gazebo:
+        /underwater_camera/image             raw RGB image (rgb8)
+        /underwater_camera/depth_image       raw depth image (32FC1)
+        /underwater_camera/simulated_image   underwater-effect RGB image
+        /underwater_camera/camera_info       camera calibration
+
+The simulated probe is positioned 0.30 m forward of base_link. Its offset is
+rotated by the Gazebo vehicle orientation before querying the static field.
+It samples at 1 Hz with zero noise for this validation phase and publishes
+valid=false if pose data is missing/stale or the probe is outside the water.
+The Gazebo model contains a fixed temperature_probe_link at that same offset.
+Gazebo has no standard water-temperature sensor type, so the actual field
+query remains in the ROS 2 temperature_sensor node.
+
+BUILD AND GENERATE
+
+    cd /home/carlos/dev/AUV/ros2_ws
+    source /opt/ros/jazzy/setup.bash
+    colcon build --symlink-install
+    source install/setup.bash
+
+    ros2 run auv_environmental_fields generate_fields \
+      --config src/auv_environmental_fields/config/environmental_fields.yaml \
+      --output-root src/auv_environmental_fields/data
+
+Gazebo pose bridging uses the system-wide ROS Jazzy package. It is installed
+under /opt/ros/jazzy and is shared by every ROS 2 workspace; a Python virtual
+environment is not required:
+
+    sudo apt install ros-jazzy-ros-gz-bridge
+
+PX4 SLOCUM AIRFRAME AND THRUSTER PLUGIN
+
+The custom PX4 airframe is:
+
+    /home/carlos/dev/PX4-Autopilot/ROMFS/px4fmu_common/init.d-posix/airframes/
+        22000_gz_glider_slocum
+
+It is based on PX4's current 60002_gz_uuv_bluerov2_heavy airframe and selects
+axial_seamount, glider_slocum, UUV allocation, and actuator function 101 for
+the model's axial thruster. Rebuild PX4 after changing the airframe:
+
+    cd /home/carlos/dev/PX4-Autopilot
+    make px4_sitl_default
+
+The custom Gazebo thruster plugin accepts PX4's Actuators message as well as
+the existing manual diagnostic command. Rebuild it after changing its C++
+source:
+
+    cmake --build /home/carlos/dev/AUV/plugins/thruster_system/build -j2
+
+The present Slocum SDF has one forward/reverse axial propeller. PX4 therefore
+has surge authority, but it cannot yet command pitch, yaw, or depth like a
+physical Slocum glider. Full glider control requires modeled and allocated
+variable-buoyancy, movable-mass, and/or control-surface actuators.
+
+RUN WITH THE AXIAL SEAMOUNT WORLD
+
+    ros2 launch auv_sim axial_seamount.launch.py \
+      enable_temperature_environment:=true
+
+The Axial world includes glider_slocum and PX4 attaches to that existing
+model using the custom 22000_gz_glider_slocum airframe. The ROS 2 launch file
+starts PX4, and PX4 starts Gazebo with axial_seamount; do not start a second
+gz sim process manually.
+
+The model name can be overridden when necessary:
+
+    ros2 launch auv_sim axial_seamount.launch.py \
+      enable_temperature_environment:=true \
+      model_name:=glider_slocum
+
+If no compatible generated dataset exists, explicitly request generation:
+
+    ros2 launch auv_sim axial_seamount.launch.py \
+      enable_temperature_environment:=true \
+      generate_if_missing:=true
+
+The integrated Axial launch also exposes temperature_data_root,
+generate_if_missing, and use_rviz as launch arguments.
+
+PURPOSE
+-------
+Build a ROS 2-based synthetic environmental monitoring system for an AUV.
+
+The simulation will contain hidden 3D scalar fields such as:
+
+- Temperature
+- Contaminant concentration
+- Salinity
+- Dissolved oxygen
+- pH
+- Turbidity
+
+The AUV will move through the environment and receive only local sensor
+measurements. The complete 3D fields will remain available as ground truth
+for evaluation.
+
+You will write the implementation yourself. This plan is intentionally
+structured so that each step teaches one concept at a time.
+
+
+============================================================
+0. FINAL SYSTEM YOU ARE BUILDING
+============================================================
+
+The final data flow should look approximately like this:
+
+    simulation seed
+          |
+          v
+    field generator
+          |
+          v
+    3D ground-truth arrays
+          |
+          v
+    environmental field server
+          |
+          +-------------------------------+
+          |                               |
+          v                               v
+    simulated sensors                ground-truth logger
+          |                               |
+          v                               |
+    ROS 2 measurements                    |
+          |                               |
+          v                               |
+    AUV mapping/sampling algorithm        |
+          |                               |
+          +---------------+---------------+
+                          |
+                          v
+                       evaluation
+
+
+IMPORTANT PRINCIPLE
+
+The AUV should NEVER be given the complete ground-truth environmental maps.
+
+It should only receive measurements such as:
+
+    temperature = 14.6 C
+    contaminant = 2.1 mg/L
+
+at its current sensor position.
+
+The ground truth is used only for:
+
+- debugging
+- visualization
+- evaluation
+- experiment comparison
+
+
+============================================================
+1. CREATE A NEW ROS 2 PACKAGE
+============================================================
+
+Create a Python ROS 2 package dedicated to the environmental simulation.
+
+Suggested package name:
+
+    auv_environmental_fields
+
+
+Suggested workspace structure:
+
+    ~/ros2_ws/
+        src/
+            auv_environmental_fields/
+                package.xml
+                setup.py
+                setup.cfg
+
+                resource/
+                    auv_environmental_fields
+
+                auv_environmental_fields/
+                    __init__.py
+
+                    field_base.py
+                    field_config.py
+                    field_utils.py
+
+                    temperature_field.py
+                    contaminant_field.py
+                    salinity_field.py
+                    oxygen_field.py
+                    ph_field.py
+                    turbidity_field.py
+
+                    field_manager.py
+                    field_server_node.py
+
+                    sensor_base.py
+                    temperature_sensor_node.py
+                    contaminant_sensor_node.py
+
+                    ground_truth_logger_node.py
+
+                config/
+                    environment_fields.yaml
+
+                launch/
+                    environmental_fields.launch.py
+
+                scripts/
+                    generate_fields.py
+                    visualize_fields.py
+                    validate_reproducibility.py
+                    compare_estimate_to_ground_truth.py
+
+                data/
+                    README.txt
+
+                test/
+                    test_field_generation.py
+                    test_interpolation.py
+
+
+Do not implement all files at once.
+
+You will create them gradually according to the order below.
+
+
+============================================================
+2. FIRST LEARN THE BASIC DATA REPRESENTATION
+============================================================
+
+Before writing ROS 2 code, first understand how you will represent one field.
+
+A scalar field is simply:
+
+    value = f(x, y, z)
+
+Examples:
+
+    T(x, y, z) = temperature
+    C(x, y, z) = contaminant concentration
+
+
+For the first implementation, store each field as a regular 3D NumPy array.
+
+Conceptually:
+
+    field[ix, iy, iz]
+
+Each index corresponds to a physical coordinate.
+
+
+Example:
+
+    x = 12.5 m
+    y = -4.0 m
+    z = -8.0 m
+
+may correspond to:
+
+    field[25, 12, 16]
+
+
+RESEARCH BEFORE CODING
+
+Read about:
+
+- NumPy multidimensional arrays
+- np.linspace
+- np.meshgrid
+- array indexing
+- saving arrays with np.save
+- loading arrays with np.load
+
+
+============================================================
+3. WRITE THE CONFIGURATION FILE
+============================================================
+
+FILE:
+
+    config/environment_fields.yaml
+
+
+PURPOSE
+
+Store all parameters that you may want to change without modifying code.
+
+
+Suggested structure:
+
+    simulation:
+      seed: 100
+
+    world:
+      x_min: -50.0
+      x_max: 50.0
+
+      y_min: -50.0
+      y_max: 50.0
+
+      z_min: -30.0
+      z_max: 0.0
+
+      resolution_x: 1.0
+      resolution_y: 1.0
+      resolution_z: 0.5
+
+    temperature:
+      enabled: true
+      base_value: 18.0
+      depth_gradient: -0.05
+      random_variation: 2.0
+      number_of_anomalies: 3
+
+    contaminant:
+      enabled: true
+      background: 0.0
+      number_of_sources: 2
+      max_source_strength: 10.0
+
+    salinity:
+      enabled: false
+
+    oxygen:
+      enabled: false
+
+    ph:
+      enabled: false
+
+    turbidity:
+      enabled: false
+
+
+FOR NOW
+
+Only enable:
+
+    temperature
+    contaminant
+
+
+RESEARCH
+
+Learn:
+
+- YAML syntax
+- ROS 2 parameter files
+- Python yaml parsing
+
+
+============================================================
+4. WRITE field_config.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/field_config.py
+
+
+PURPOSE
+
+Load the YAML configuration and make its values easy to use.
+
+
+Suggested responsibilities:
+
+    load_config(path)
+
+    validate_world_bounds(config)
+
+    validate_resolution(config)
+
+    calculate_grid_size(config)
+
+
+Example returned information:
+
+    x_min
+    x_max
+    y_min
+    y_max
+    z_min
+    z_max
+
+    dx
+    dy
+    dz
+
+    nx
+    ny
+    nz
+
+
+You should understand how:
+
+    nx = int((x_max - x_min) / dx) + 1
+
+works.
+
+
+TEST THIS FILE BEFORE CONTINUING.
+
+
+============================================================
+5. WRITE field_base.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/field_base.py
+
+
+PURPOSE
+
+Define the common structure that every field should follow.
+
+
+Suggested class:
+
+    class ScalarField3D:
+
+
+Suggested attributes:
+
+    self.name
+
+    self.x_min
+    self.x_max
+
+    self.y_min
+    self.y_max
+
+    self.z_min
+    self.z_max
+
+    self.dx
+    self.dy
+    self.dz
+
+    self.x_values
+    self.y_values
+    self.z_values
+
+    self.values
+
+    self.seed
+
+
+Suggested methods:
+
+    generate()
+
+    query(x, y, z)
+
+    save(path)
+
+    load(path)
+
+    get_metadata()
+
+
+At first:
+
+    generate()
+
+can simply raise:
+
+    NotImplementedError
+
+
+because each child field will implement its own generator.
+
+
+RESEARCH
+
+Read about:
+
+- Python classes
+- inheritance
+- abstract/base classes
+- class attributes
+- NumPy arrays
+
+
+============================================================
+6. WRITE field_utils.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/field_utils.py
+
+
+PURPOSE
+
+Put common mathematical tools here instead of duplicating them.
+
+
+Suggested functions:
+
+    create_coordinate_grid(...)
+
+    position_to_fractional_index(...)
+
+    trilinear_interpolate(...)
+
+    generate_gaussian_blob_3d(...)
+
+    create_rng(seed)
+
+    create_subseed(master_seed, field_name)
+
+
+IMPORTANT
+
+Do NOT use Python's built-in hash() for experiment seeds.
+
+Python's hash behavior can change between sessions.
+
+Instead use something deterministic, such as:
+
+    hashlib.sha256(...)
+
+to derive sub-seeds.
+
+
+Example concept:
+
+    master seed = 100
+
+    temperature seed =
+        deterministic_seed(100, "temperature")
+
+    contaminant seed =
+        deterministic_seed(100, "contaminant")
+
+
+RESEARCH
+
+Read about:
+
+- numpy.random.default_rng
+- pseudorandom number generators
+- deterministic random seeds
+- hashlib
+- Gaussian functions
+- interpolation
+
+
+============================================================
+7. IMPLEMENT TRILINEAR INTERPOLATION
+============================================================
+
+This is important enough to build before the environmental fields.
+
+
+WHY
+
+The AUV will almost never be exactly at a voxel center.
+
+If the array stores values at:
+
+    x = 10
+    x = 11
+
+and the vehicle is at:
+
+    x = 10.34
+
+you need to interpolate.
+
+
+FILE
+
+Use:
+
+    field_utils.py
+
+
+FUNCTION
+
+    trilinear_interpolate(
+        field,
+        x,
+        y,
+        z,
+        grid_metadata
+    )
+
+
+RESEARCH
+
+Read specifically about:
+
+    trilinear interpolation
+
+
+VALIDATION
+
+Create an artificial field where:
+
+    F(x,y,z) = x + y + z
+
+Query random positions.
+
+Your interpolated result should be approximately:
+
+    x + y + z
+
+
+Do not move forward until this works.
+
+
+============================================================
+8. WRITE temperature_field.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/temperature_field.py
+
+
+PURPOSE
+
+Generate the first complete 3D field.
+
+
+Suggested class:
+
+    class TemperatureField(ScalarField3D):
+
+
+FIRST VERSION
+
+Make the field consist of:
+
+    base temperature
+        +
+    depth gradient
+        +
+    smooth 3D random variation
+        +
+    several Gaussian anomalies
+
+
+Conceptually:
+
+    T(x,y,z)
+        =
+    T_base
+        +
+    depth_component(z)
+        +
+    random_component(x,y,z)
+        +
+    anomaly_component(x,y,z)
+
+
+--------------------------------
+8A. BASE TEMPERATURE
+--------------------------------
+
+Example:
+
+    T_base = 18 C
+
+
+--------------------------------
+8B. DEPTH GRADIENT
+--------------------------------
+
+Example:
+
+    temperature decreases with depth
+
+
+You need to be careful with your coordinate convention.
+
+If underwater positions have:
+
+    z < 0
+
+then formulate the equation accordingly.
+
+
+--------------------------------
+8C. SMOOTH RANDOM COMPONENT
+--------------------------------
+
+Do NOT generate independent random noise in every voxel.
+
+That produces unrealistic salt-and-pepper variation.
+
+Instead:
+
+1. Generate random noise.
+2. Apply a 3D Gaussian filter.
+
+You can research:
+
+    scipy.ndimage.gaussian_filter
+
+
+--------------------------------
+8D. LOCAL ANOMALIES
+--------------------------------
+
+Generate several 3D Gaussian regions.
+
+Each anomaly should randomly select:
+
+    x center
+    y center
+    z center
+
+    amplitude
+
+    sigma_x
+    sigma_y
+    sigma_z
+
+
+Example concept:
+
+    anomaly =
+        amplitude *
+        exp(
+            -(
+              ((x-x0)^2)/(2*sigma_x^2)
+              +
+              ((y-y0)^2)/(2*sigma_y^2)
+              +
+              ((z-z0)^2)/(2*sigma_z^2)
+            )
+        )
+
+
+SAVE
+
+Store:
+
+    temperature.npy
+
+
+Also save metadata such as:
+
+    temperature_metadata.yaml
+
+
+Metadata should include:
+
+    master seed
+    temperature seed
+    min value
+    max value
+    mean value
+    anomaly positions
+    anomaly amplitudes
+
+
+============================================================
+9. WRITE generate_fields.py
+============================================================
+
+FILE:
+
+    scripts/generate_fields.py
+
+
+PURPOSE
+
+Run field generation manually before ROS integration.
+
+
+For the first version this script should:
+
+1. Read environment_fields.yaml.
+
+2. Read the master seed.
+
+3. Create the temperature generator.
+
+4. Generate the 3D array.
+
+5. Save the array.
+
+6. Print:
+
+       shape
+       min
+       max
+       mean
+       seed
+
+
+Example output directory:
+
+    data/
+        seed_100/
+            manifest.yaml
+
+            ground_truth/
+                temperature.npy
+                temperature_metadata.yaml
+
+
+RUN THIS SCRIPT DIRECTLY.
+
+Do not involve Gazebo or ROS yet.
+
+
+============================================================
+10. WRITE visualize_fields.py
+============================================================
+
+FILE:
+
+    scripts/visualize_fields.py
+
+
+PURPOSE
+
+Inspect your generated field visually.
+
+
+The script should load:
+
+    temperature.npy
+
+
+Then create:
+
+1. XY slice at a selected Z.
+
+2. XZ slice at a selected Y.
+
+3. YZ slice at a selected X.
+
+4. Optional histogram.
+
+
+Use:
+
+    matplotlib
+
+
+Example:
+
+    temperature at z = -10 m
+
+
+IMPORTANT
+
+This step helps catch major errors such as:
+
+- no variation with depth
+- incorrect axis orientation
+- incorrect indexing
+- values outside physical range
+- discontinuities
+
+
+============================================================
+11. WRITE validate_reproducibility.py
+============================================================
+
+FILE:
+
+    scripts/validate_reproducibility.py
+
+
+PURPOSE
+
+Verify your seeded generation system.
+
+
+TEST 1
+
+Generate:
+
+    seed = 100
+
+twice.
+
+Check:
+
+    np.array_equal(field_A, field_B)
+
+
+Expected:
+
+    True
+
+
+TEST 2
+
+Generate:
+
+    seed = 101
+
+
+Expected:
+
+    field_100 != field_101
+
+
+Also compare:
+
+    min
+    max
+    mean
+
+
+Different seeds should produce different structures but similar
+reasonable statistical ranges.
+
+
+============================================================
+12. WRITE contaminant_field.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/contaminant_field.py
+
+
+PURPOSE
+
+Generate a 3D contaminant concentration field.
+
+
+Suggested class:
+
+    class ContaminantField(ScalarField3D):
+
+
+FIRST IMPLEMENTATION
+
+Use:
+
+    background concentration
+        +
+    one or more 3D Gaussian sources
+
+
+Each source should contain:
+
+    source position
+    strength
+    sigma_x
+    sigma_y
+    sigma_z
+
+
+Example structure in metadata:
+
+    sources:
+      - x: 13.2
+        y: -8.1
+        z: -18.3
+        strength: 7.5
+        sigma_x: 5.0
+        sigma_y: 4.0
+        sigma_z: 2.0
+
+
+Later you can make the plume directional.
+
+
+RESEARCH
+
+Before attempting current-driven plumes, research:
+
+- advection
+- diffusion
+- advection-diffusion equation
+- Gaussian plume models
+- ocean contaminant transport
+
+
+Do NOT implement fluid transport initially.
+
+A static Gaussian 3D source is enough for your first version.
+
+
+============================================================
+13. UPDATE generate_fields.py
+============================================================
+
+Now generate:
+
+    temperature.npy
+    contaminant.npy
+
+
+Suggested folder:
+
+    data/
+        seed_100/
+            manifest.yaml
+
+            ground_truth/
+                temperature.npy
+                contaminant.npy
+
+            metadata/
+                temperature.yaml
+                contaminant.yaml
+
+
+The manifest should summarize:
+
+    master seed
+
+    field seeds
+
+    world bounds
+
+    grid resolution
+
+    software/generator version
+
+
+============================================================
+14. WRITE field_manager.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/field_manager.py
+
+
+PURPOSE
+
+Manage multiple environmental fields from one object.
+
+
+Suggested class:
+
+    EnvironmentalFieldManager
+
+
+Suggested attributes:
+
+    self.fields = {}
+
+
+Example:
+
+    self.fields["temperature"] = TemperatureField(...)
+
+    self.fields["contaminant"] = ContaminantField(...)
+
+
+Suggested methods:
+
+    generate_all()
+
+    load_all()
+
+    query(field_name, x, y, z)
+
+    save_all()
+
+    get_field_names()
+
+
+This file prevents your ROS node from becoming full of field-generation code.
+
+
+============================================================
+15. ADD SALINITY LATER
+============================================================
+
+FILE:
+
+    salinity_field.py
+
+
+Start simple:
+
+    salinity
+        =
+    base salinity
+        +
+    depth variation
+        +
+    smooth random variation
+        +
+    optional low-salinity intrusion
+
+
+Possible use case:
+
+A freshwater plume entering seawater.
+
+
+Do this only once temperature and contaminant fields work correctly.
+
+
+============================================================
+16. ADD DISSOLVED OXYGEN LATER
+============================================================
+
+FILE:
+
+    oxygen_field.py
+
+
+Possible first model:
+
+    oxygen =
+        base
+        + smooth variation
+        + depth variation
+
+
+Later you can correlate it with temperature.
+
+
+For example:
+
+    warmer region
+        ->
+    lower dissolved oxygen
+
+
+Do NOT make fields correlated initially.
+
+First prove each generator works independently.
+
+
+============================================================
+17. ADD pH LATER
+============================================================
+
+FILE:
+
+    ph_field.py
+
+
+Possible structure:
+
+    base pH
+        +
+    smooth low-frequency variation
+        +
+    localized anomalies
+
+
+Keep the generated values within plausible limits.
+
+
+============================================================
+18. ADD TURBIDITY LATER
+============================================================
+
+FILE:
+
+    turbidity_field.py
+
+
+This field is especially useful because you already have a turbidity-affected camera.
+
+
+Possible components:
+
+    base turbidity
+
+    near-seafloor increase
+
+    sediment cloud
+
+    localized plume
+
+
+Eventually you can connect:
+
+    local turbidity value
+
+to:
+
+    camera visibility / attenuation parameters
+
+
+This would make the optical conditions spatially variable.
+
+
+============================================================
+19. WRITE field_server_node.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/field_server_node.py
+
+
+PURPOSE
+
+Create the ROS 2 interface between the generated environment and simulated sensors.
+
+
+Suggested ROS 2 node name:
+
+    environmental_field_server
+
+
+At startup:
+
+1. Load configuration.
+
+2. Read master seed.
+
+3. Generate or load the fields.
+
+4. Store them in EnvironmentalFieldManager.
+
+5. Wait for queries.
+
+
+--------------------------------
+19A. FIRST ROS INTERFACE
+--------------------------------
+
+For development, implement a ROS 2 service.
+
+Conceptually:
+
+    query_environment_field
+
+
+Request:
+
+    field_name
+    x
+    y
+    z
+
+
+Response:
+
+    value
+    valid
+
+
+You may need to create a custom ROS 2 service definition.
+
+That can be done in a separate interfaces package if desired.
+
+
+Possible package:
+
+    auv_environmental_interfaces
+
+
+Structure:
+
+    auv_environmental_interfaces/
+        srv/
+            QueryScalarField.srv
+
+
+Possible service definition:
+
+    string field_name
+    float64 x
+    float64 y
+    float64 z
+    ---
+    bool valid
+    float64 value
+
+
+RESEARCH
+
+Read about:
+
+- ROS 2 Python services
+- custom .srv files
+- rosidl
+- interface packages
+
+
+============================================================
+20. OPTIONAL: CREATE A SEPARATE INTERFACES PACKAGE
+============================================================
+
+This is cleaner if you expect the project to grow.
+
+
+Suggested structure:
+
+    src/
+        auv_environmental_interfaces/
+            package.xml
+            CMakeLists.txt
+
+            srv/
+                QueryScalarField.srv
+
+            msg/
+                EnvironmentalMeasurement.msg
+
+
+Suggested message:
+
+    std_msgs/Header header
+
+    string field_name
+
+    geometry_msgs/Point position
+
+    float64 value
+
+
+This makes all sensor nodes use the same message type.
+
+
+============================================================
+21. TEST field_server_node.py MANUALLY
+============================================================
+
+Before creating simulated sensors:
+
+1. Start the field server.
+
+2. Call the query service manually.
+
+Example query:
+
+    temperature
+    x = 0
+    y = 0
+    z = -10
+
+
+3. Query several points.
+
+4. Compare the response to your offline NumPy field.
+
+You should get the same interpolated value.
+
+
+============================================================
+22. WRITE sensor_base.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/sensor_base.py
+
+
+PURPOSE
+
+Hold functionality shared by all environmental sensors.
+
+
+Suggested class:
+
+    EnvironmentalSensorBase
+
+
+Responsibilities:
+
+- obtain sensor position
+- query the ground-truth field server
+- add noise
+- publish measurements
+- timestamp measurements
+
+
+Suggested parameters:
+
+    field_name
+    sensor_frame
+    update_rate
+    noise_stddev
+    topic_name
+
+
+============================================================
+23. DECIDE HOW TO GET THE AUV POSITION
+============================================================
+
+You have several options.
+
+
+OPTION A
+
+Use ROS 2 TF.
+
+Recommended if your simulation already publishes proper transforms.
+
+
+Research:
+
+- tf2_ros
+- lookup_transform
+- sensor frame
+- world frame
+
+
+OPTION B
+
+Subscribe to the vehicle pose topic.
+
+For example:
+
+    /model/.../pose
+
+or whatever your current Gazebo/PX4 setup provides.
+
+
+IMPORTANT
+
+The sensor should query the environmental field using the
+SENSOR POSITION, not necessarily the AUV center.
+
+
+Example:
+
+    world -> base_link -> temperature_sensor_link
+
+
+============================================================
+24. WRITE temperature_sensor_node.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/temperature_sensor_node.py
+
+
+PURPOSE
+
+Simulate a local temperature sensor mounted on the AUV.
+
+
+LOOP
+
+At each sensor update:
+
+1. Determine sensor XYZ position.
+
+2. Query:
+
+       temperature(x,y,z)
+
+3. Receive true value.
+
+4. Add optional sensor noise.
+
+5. Publish measurement.
+
+
+For initial testing:
+
+    noise_stddev = 0
+
+
+Suggested topic:
+
+    /auv/environment/temperature
+
+
+The planner receives this topic.
+
+It does NOT receive the complete temperature array.
+
+
+============================================================
+25. WRITE contaminant_sensor_node.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/contaminant_sensor_node.py
+
+
+Same structure as the temperature sensor.
+
+Suggested topic:
+
+    /auv/environment/contaminant
+
+
+Eventually this can represent:
+
+- chemical concentration
+- pollutant sensor
+- methane
+- oil-related measurement
+- dissolved contaminant
+
+
+============================================================
+26. WRITE ground_truth_logger_node.py
+============================================================
+
+FILE:
+
+    auv_environmental_fields/ground_truth_logger_node.py
+
+
+PURPOSE
+
+Create experiment logs containing both:
+
+    measured value
+
+and:
+
+    true value
+
+
+THIS NODE IS FOR EVALUATION ONLY.
+
+
+For every received sensor measurement:
+
+1. Read sensor XYZ.
+
+2. Record measured value.
+
+3. Independently query ground truth.
+
+4. Save:
+
+       timestamp
+       x
+       y
+       z
+       measured_value
+       true_value
+       error
+
+
+Suggested CSV:
+
+    measurements_temperature.csv
+
+
+Columns:
+
+    timestamp,
+    x,
+    y,
+    z,
+    measured_value,
+    ground_truth_value,
+    error
+
+
+The AUV control/planning node must never subscribe to the ground-truth output.
+
+
+============================================================
+27. WRITE environmental_fields.launch.py
+============================================================
+
+FILE:
+
+    launch/environmental_fields.launch.py
+
+
+PURPOSE
+
+Start the full environmental simulation stack.
+
+
+Eventually launch:
+
+    environmental_field_server
+
+    temperature_sensor
+
+    contaminant_sensor
+
+    ground_truth_logger
+
+
+Pass parameters from:
+
+    config/environment_fields.yaml
+
+
+Do not include the AUV or Gazebo launch immediately.
+
+First make the environmental package independently testable.
+
+
+Later integrate this launch file into your main AUV simulation launch.
+
+
+============================================================
+28. TEST THE SYSTEM WITH A STATIONARY AUV
+============================================================
+
+Do NOT immediately test adaptive sampling.
+
+
+TEST
+
+1. Place AUV at fixed position.
+
+2. Start environmental field server.
+
+3. Start temperature sensor.
+
+4. Observe published measurement.
+
+5. Compare it to ground truth.
+
+6. Change AUV depth.
+
+7. Observe temperature change.
+
+8. Move horizontally.
+
+9. Verify spatial changes.
+
+
+============================================================
+29. TEST A SIMPLE VERTICAL TRAJECTORY
+============================================================
+
+This confirms your fields are actually 3D.
+
+
+Command or manually move the AUV through:
+
+    x = constant
+    y = constant
+
+while changing:
+
+    z
+
+
+Record:
+
+    z
+    temperature
+    contaminant
+
+
+Plot:
+
+    field value vs depth
+
+
+If the result never changes with Z, something is wrong with your field design
+or coordinate conversion.
+
+
+============================================================
+30. TEST A SIMPLE HORIZONTAL TRAJECTORY
+============================================================
+
+Hold:
+
+    z = constant
+
+
+Move through:
+
+    x/y
+
+
+Plot:
+
+    temperature vs distance
+
+    contaminant vs distance
+
+
+You should be able to see the vehicle entering and leaving field anomalies.
+
+
+============================================================
+31. VERIFY COORDINATE FRAMES CAREFULLY
+============================================================
+
+This is one of the most important parts of the project.
+
+
+Write down explicitly:
+
+    field coordinate frame:
+        probably world/ENU
+
+    Gazebo world frame:
+        ?
+
+    PX4 local frame:
+        NED
+
+    ROS frame:
+        often ENU
+
+
+Do not casually mix:
+
+    NED
+    ENU
+
+
+Environmental fields should ideally live in one fixed world coordinate frame.
+
+
+Perform all transformations before querying the field.
+
+
+RESEARCH
+
+Read about:
+
+- PX4 NED coordinates
+- ROS ENU coordinates
+- Gazebo coordinate conventions
+- ROS REP-103
+- TF2 transformations
+
+
+============================================================
+32. CREATE A STANDARD RUN DIRECTORY
+============================================================
+
+Every experiment should produce a self-contained folder.
+
+
+Example:
+
+    results/
+        run_202/
+            manifest.yaml
+
+            ground_truth/
+                temperature.npy
+                contaminant.npy
+
+            metadata/
+                temperature.yaml
+                contaminant.yaml
+
+            measurements/
+                temperature.csv
+                contaminant.csv
+
+            trajectory/
+                auv_pose.csv
+
+            plots/
+                ...
+
+
+This will make later paper experiments much easier.
+
+
+============================================================
+33. WRITE A RUN MANIFEST
+============================================================
+
+For every run save:
+
+    experiment ID
+
+    master seed
+
+    field seeds
+
+    field configuration
+
+    grid bounds
+
+    grid resolution
+
+    sensor noise
+
+    sensor update rate
+
+    AUV mission type
+
+    date
+
+    optional git commit hash
+
+
+This is critical for reproducibility.
+
+
+============================================================
+34. WRITE compare_estimate_to_ground_truth.py
+============================================================
+
+FILE:
+
+    scripts/compare_estimate_to_ground_truth.py
+
+
+Do not implement this until measurement logging works.
+
+
+PURPOSE
+
+Compare what the AUV inferred against the hidden field.
+
+
+Eventually it should:
+
+1. Load ground-truth field.
+
+2. Load collected samples.
+
+3. Load reconstructed/estimated field.
+
+4. Compare them.
+
+
+Metrics:
+
+    RMSE
+
+    MAE
+
+    maximum error
+
+    error distribution
+
+    coverage
+
+    source localization error
+
+
+============================================================
+35. FIRST FIELD RECONSTRUCTION METHOD
+============================================================
+
+Do not immediately use Gaussian Processes.
+
+First prove the entire pipeline using a simple method.
+
+
+Possible first methods:
+
+    nearest-neighbor interpolation
+
+or:
+
+    inverse-distance weighting
+
+
+You can write a separate file later:
+
+    simple_field_estimator.py
+
+
+Inputs:
+
+    collected x,y,z measurements
+
+
+Output:
+
+    estimated 3D field
+
+
+Then compare:
+
+    estimated field
+
+against:
+
+    true field
+
+
+============================================================
+36. ADD GAUSSIAN PROCESS ESTIMATION LATER
+============================================================
+
+Once everything above works, research:
+
+    Gaussian Process Regression
+
+
+Your GP would receive:
+
+    X =
+        [x, y, z]
+
+    y =
+        environmental measurement
+
+
+It predicts:
+
+    mean(x,y,z)
+
+    variance(x,y,z)
+
+
+Possible implementation libraries:
+
+    scikit-learn
+
+Later, if needed:
+
+    GPyTorch
+
+
+Do not start with GPyTorch.
+
+Use the simplest implementation that helps you understand the method.
+
+
+============================================================
+37. IMPLEMENT ADAPTIVE SAMPLING ONLY AFTER FIXED SAMPLING
+============================================================
+
+Your first autonomous environmental monitoring algorithm can be very simple.
+
+
+LOOP
+
+    take samples
+        |
+        v
+    fit GP
+        |
+        v
+    calculate uncertainty
+        |
+        v
+    create candidate sample points
+        |
+        v
+    choose point with highest uncertainty
+        |
+        v
+    send AUV there
+        |
+        v
+    collect new sample
+        |
+        +---- repeat
+
+
+The planner must only use:
+
+    collected measurements
+
+not:
+
+    ground-truth field
+
+
+============================================================
+38. ADD TRAVEL COST TO THE SAMPLER
+============================================================
+
+Pure uncertainty maximization may send the vehicle very far away.
+
+
+Later score candidate points using:
+
+    score =
+        expected information
+        -
+        lambda * travel_cost
+
+
+Possible first version:
+
+    score =
+        GP_variance
+        -
+        lambda * Euclidean_distance
+
+
+Later:
+
+    energy cost
+    obstacle cost
+    current cost
+    localization quality
+
+
+============================================================
+39. ADD MULTIPLE FIELD OBJECTIVES
+============================================================
+
+Once one field works, you can sample several simultaneously.
+
+
+Example:
+
+    temperature uncertainty
+
+    contaminant uncertainty
+
+    oxygen uncertainty
+
+
+Combined score:
+
+    score =
+        w_T * uncertainty_temperature
+        +
+        w_C * uncertainty_contaminant
+        +
+        w_O * uncertainty_oxygen
+        -
+        lambda * travel_cost
+
+
+This becomes multi-objective environmental monitoring.
+
+
+============================================================
+40. EVENTUALLY ADD CORRELATED FIELDS
+============================================================
+
+Do this only after independent field generation works.
+
+
+Examples:
+
+Temperature and oxygen:
+
+    higher temperature
+        ->
+    lower dissolved oxygen
+
+
+Contaminant and turbidity:
+
+    contaminant plume
+        ->
+    increased turbidity
+
+
+Freshwater and salinity:
+
+    freshwater intrusion
+        ->
+    lower salinity
+
+
+You can implement a dependency layer later.
+
+
+Possible file:
+
+    field_correlations.py
+
+
+============================================================
+41. EVENTUALLY ADD TEMPORAL VARIATION
+============================================================
+
+Your initial system should be STATIC.
+
+
+That means:
+
+    F = F(x,y,z)
+
+
+Later it could become:
+
+    F = F(x,y,z,t)
+
+
+Examples:
+
+- moving contaminant plume
+- changing currents
+- sediment cloud movement
+- thermal variation
+
+
+Possible future architecture:
+
+    dynamic_field_base.py
+
+
+Do not implement dynamic fields during the first version.
+
+
+============================================================
+42. RECOMMENDED DEVELOPMENT ORDER
+============================================================
+
+Follow this exact sequence.
+
+
+MILESTONE 1
+-----------
+
+Create package and config.
+
+Files:
+
+    config/environment_fields.yaml
+
+    field_config.py
+
+    field_base.py
+
+    field_utils.py
+
+
+Goal:
+
+Understand grid coordinates and interpolation.
+
+
+MILESTONE 2
+-----------
+
+Create:
+
+    temperature_field.py
+
+    scripts/generate_fields.py
+
+    scripts/visualize_fields.py
+
+    scripts/validate_reproducibility.py
+
+
+Goal:
+
+Generate one reproducible 3D field offline.
+
+
+MILESTONE 3
+-----------
+
+Create:
+
+    contaminant_field.py
+
+    field_manager.py
+
+
+Goal:
+
+Generate multiple independent fields using one master seed.
+
+
+MILESTONE 4
+-----------
+
+Create:
+
+    field_server_node.py
+
+
+Possibly create:
+
+    auv_environmental_interfaces/
+        srv/QueryScalarField.srv
+
+
+Goal:
+
+Query arbitrary XYZ positions through ROS 2.
+
+
+MILESTONE 5
+-----------
+
+Create:
+
+    sensor_base.py
+
+    temperature_sensor_node.py
+
+    contaminant_sensor_node.py
+
+
+Goal:
+
+The moving AUV receives local environmental measurements.
+
+
+MILESTONE 6
+-----------
+
+Create:
+
+    ground_truth_logger_node.py
+
+
+Goal:
+
+Save measurements and ground truth separately.
+
+
+MILESTONE 7
+-----------
+
+Create:
+
+    environmental_fields.launch.py
+
+
+Goal:
+
+Launch the entire environmental monitoring subsystem.
+
+
+MILESTONE 8
+-----------
+
+Run fixed trajectories.
+
+Goal:
+
+Validate sampling during actual AUV motion.
+
+
+MILESTONE 9
+-----------
+
+Create:
+
+    simple_field_estimator.py
+
+    compare_estimate_to_ground_truth.py
+
+
+Goal:
+
+Reconstruct a field from sparse measurements.
+
+
+MILESTONE 10
+------------
+
+Research and implement:
+
+    Gaussian Process Regression
+
+
+Goal:
+
+Estimate both:
+
+    field mean
+    field uncertainty
+
+
+MILESTONE 11
+------------
+
+Implement adaptive sampling.
+
+
+Goal:
+
+Let the AUV decide where to sample next.
+
+
+============================================================
+43. WHAT YOU SHOULD RESEARCH AT EACH STAGE
+============================================================
+
+BEFORE MILESTONE 1
+
+Research:
+
+- NumPy 3D arrays
+- coordinate grids
+- meshgrid
+- YAML
+- Python classes
+
+
+BEFORE MILESTONE 2
+
+Research:
+
+- random seeds
+- numpy.random.default_rng
+- Gaussian functions
+- Gaussian filtering
+- multidimensional visualization
+
+
+BEFORE MILESTONE 3
+
+Research:
+
+- deterministic sub-seeds
+- software reproducibility
+- metadata design
+
+
+BEFORE MILESTONE 4
+
+Research:
+
+- ROS 2 services
+- custom ROS messages/services
+- rclpy
+
+
+BEFORE MILESTONE 5
+
+Research:
+
+- TF2
+- Gazebo pose topics
+- ROS coordinate frames
+- PX4 NED vs ROS ENU
+
+
+BEFORE MILESTONE 8
+
+Research:
+
+- rosbag2
+- experiment logging
+
+
+BEFORE MILESTONE 9
+
+Research:
+
+- interpolation
+- inverse-distance weighting
+- field reconstruction
+
+
+BEFORE MILESTONE 10
+
+Research:
+
+- Gaussian Processes
+- kernels
+- posterior mean
+- posterior variance
+- hyperparameters
+
+
+BEFORE MILESTONE 11
+
+Research:
+
+- active sampling
+- informative path planning
+- Bayesian optimization
+- uncertainty sampling
+
+
+============================================================
+44. MINIMUM FIRST VERSION
+============================================================
+
+Your first complete version should NOT try to be a research system yet.
+
+It should only accomplish this:
+
+1. Start simulation with:
+
+       seed = 100
+
+2. Generate:
+
+       temperature(x,y,z)
+
+       contaminant(x,y,z)
+
+3. Save both complete 3D ground-truth arrays.
+
+4. Spawn/start AUV.
+
+5. Determine AUV sensor position.
+
+6. Query both fields at that position.
+
+7. Publish:
+
+       temperature measurement
+
+       contaminant measurement
+
+8. Move AUV.
+
+9. Record measurements.
+
+10. Compare each measurement against ground truth.
+
+11. Repeat simulation using:
+
+       seed = 100
+
+12. Confirm identical environmental fields.
+
+13. Repeat using:
+
+       seed = 101
+
+14. Confirm different environmental fields.
+
+
+If this works, the foundation is correct.
+
+
+============================================================
+45. FILE CHECKLIST
+============================================================
+
+FIRST FILES TO WRITE
+
+    [ ] config/environment_fields.yaml
+
+    [ ] auv_environmental_fields/field_config.py
+
+    [ ] auv_environmental_fields/field_base.py
+
+    [ ] auv_environmental_fields/field_utils.py
+
+    [ ] auv_environmental_fields/temperature_field.py
+
+    [ ] scripts/generate_fields.py
+
+    [ ] scripts/visualize_fields.py
+
+    [ ] scripts/validate_reproducibility.py
+
+
+SECOND GROUP
+
+    [ ] auv_environmental_fields/contaminant_field.py
+
+    [ ] auv_environmental_fields/field_manager.py
+
+
+ROS INTEGRATION
+
+    [ ] field_server_node.py
+
+    [ ] QueryScalarField.srv
+
+    [ ] sensor_base.py
+
+    [ ] temperature_sensor_node.py
+
+    [ ] contaminant_sensor_node.py
+
+    [ ] ground_truth_logger_node.py
+
+    [ ] environmental_fields.launch.py
+
+
+LATER
+
+    [ ] salinity_field.py
+
+    [ ] oxygen_field.py
+
+    [ ] ph_field.py
+
+    [ ] turbidity_field.py
+
+    [ ] simple_field_estimator.py
+
+    [ ] compare_estimate_to_ground_truth.py
+
+    [ ] GP-based estimator
+
+    [ ] adaptive sampling planner
+
+
+============================================================
+46. MOST IMPORTANT DESIGN RULES
+============================================================
+
+1. Ground truth and AUV estimate must remain separate.
+
+2. Use one fixed world coordinate convention.
+
+3. Convert PX4/ROS/Gazebo coordinates carefully.
+
+4. Every random process must use explicit deterministic seeds.
+
+5. Save every experiment configuration.
+
+6. Start with static fields.
+
+7. Start with temperature only.
+
+8. Add contaminant second.
+
+9. Validate offline before using ROS.
+
+10. Validate ROS queries before creating sensors.
+
+11. Validate sensors before adaptive sampling.
+
+12. Do not start with Gaussian Processes.
+
+13. Do not add fluid dynamics until the basic system works.
+
+14. Do not expose the complete environmental field to the planner.
+
+15. Build one independently testable component at a time.
+
+
+============================================================
+47. RECOMMENDED FIRST CODING SESSION
+============================================================
+
+For your very first implementation session, write only:
+
+    environment_fields.yaml
+
+    field_config.py
+
+    field_base.py
+
+    field_utils.py
+
+
+Then write a tiny temporary Python script that:
+
+1. Defines a 3D volume.
+
+2. Creates X/Y/Z coordinate arrays.
+
+3. Creates:
+
+       F(x,y,z) = x + y + z
+
+4. Stores it as a NumPy array.
+
+5. Queries arbitrary XYZ coordinates using trilinear interpolation.
+
+6. Verifies the result.
+
+That small exercise teaches the core concept behind the entire system.
+
+Only after that works should you begin temperature_field.py.

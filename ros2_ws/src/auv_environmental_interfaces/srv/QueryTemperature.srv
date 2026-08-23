@@ -1,0 +1,5 @@
+geometry_msgs/Point position
+---
+bool valid
+float64 temperature
+string message

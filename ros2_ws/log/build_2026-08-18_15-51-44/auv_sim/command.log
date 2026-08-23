@@ -1,2 +1,0 @@
-Invoking command in '/home/carlos/dev/AUV/ros2_ws/build/auv_sim': DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/carlos/dev/AUV/ros2_ws/src/auv_sim -DCMAKE_INSTALL_PREFIX=/home/carlos/dev/AUV/ros2_ws/install/auv_sim
-Invoked command in '/home/carlos/dev/AUV/ros2_ws/build/auv_sim' returned '1': DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/carlos/dev/AUV/ros2_ws/src/auv_sim -DCMAKE_INSTALL_PREFIX=/home/carlos/dev/AUV/ros2_ws/install/auv_sim

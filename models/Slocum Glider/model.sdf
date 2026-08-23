@@ -3,6 +3,30 @@
   <model name="glider_slocum">
     <static>false</static>
     <link name="base_link">
+      <sensor name="air_pressure_sensor" type="air_pressure">
+        <always_on>1</always_on>
+        <update_rate>50</update_rate>
+        <air_pressure>
+          <pressure>
+            <noise type="gaussian">
+              <mean>0</mean>
+              <stddev>0.01</stddev>
+            </noise>
+          </pressure>
+        </air_pressure>
+      </sensor>
+      <sensor name="imu_sensor" type="imu">
+        <always_on>1</always_on>
+        <update_rate>250</update_rate>
+      </sensor>
+      <sensor name="navsat_sensor" type="navsat">
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+      </sensor>
+      <sensor name="magnetometer_sensor" type="magnetometer">
+        <always_on>1</always_on>
+        <update_rate>100</update_rate>
+      </sensor>
       <visual name="base_link_visual">
         <pose>0 0 0 0 0 0</pose>
         <geometry>
@@ -121,6 +145,48 @@
       <child>camera_link</child>
     </joint>
 
+    <!-- Physical mount for the ROS temperature sampler. Gazebo has no
+         standard water-temperature sensor type; the ROS node samples the
+         synthetic field at this link's origin. -->
+    <link name="temperature_probe_link">
+      <pose relative_to="base_link">0.30 0 0 0 0 0</pose>
+      <inertial>
+        <mass>0.01</mass>
+        <inertia>
+          <ixx>0.00001</ixx>
+          <iyy>0.00001</iyy>
+          <izz>0.00001</izz>
+        </inertia>
+      </inertial>
+      <visual name="temperature_probe_visual">
+        <pose>0 0 0 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.025</radius>
+            <length>0.15</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>1.0 0.45 0.05 1.0</ambient>
+          <diffuse>1.0 0.45 0.05 1.0</diffuse>
+        </material>
+      </visual>
+      <collision name="temperature_probe_collision">
+        <pose>0 0 0 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.025</radius>
+            <length>0.15</length>
+          </cylinder>
+        </geometry>
+      </collision>
+    </link>
+
+    <joint name="temperature_probe_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>temperature_probe_link</child>
+    </joint>
+
     <plugin
       filename="UnderwaterCameraSystem"
       name="auv::UnderwaterCameraSystem">
@@ -140,7 +206,82 @@
       <max_range>20.0</max_range>
     </plugin>
 
-    <plugin name='linear_battery_ros_plugin' filename='liblinear_battery_ros_plugin.so'>
+    <plugin
+      filename="OceanCurrentModelSystem"
+      name="auv::OceanCurrentModelSystem">
+
+      <topic>/ocean_current</topic>
+
+      <link_name>base_link</link_name>
+
+      <!-- Average seawater -->
+      <fluid_density>1027.0</fluid_density>
+
+      <!-- Effective Cd*A, m^2 -->
+      <cd_area_x>0.08</cd_area_x>
+      <cd_area_y>0.30</cd_area_y>
+      <cd_area_z>0.30</cd_area_z>
+
+      <max_force>5000.0</max_force>
+
+    </plugin>
+
+    <plugin
+      filename="libBuoyancySystem.so"
+      name="auv::BuoyancySystem">
+
+      <link_name>base_link</link_name>
+
+      <fluid_density>1027.0</fluid_density>
+      <volume>0.0679998770412</volume>
+
+      <gravity>9.81</gravity>
+
+      <cob_x>0.0</cob_x>
+      <cob_y>0.0</cob_y>
+      <cob_z>0.06</cob_z>
+
+      <use_surface>true</use_surface>
+      <surface_z>0.0</surface_z>
+
+    </plugin>
+
+    <plugin
+      filename="ThrusterSystem"
+      name="auv::ThrusterSystem">
+
+      <link_name>base_link</link_name>
+      <joint_name>propeller_joint</joint_name>
+
+      <command_topic>/auv/thruster_cmd</command_topic>
+      <actuator_topic>/glider_slocum/command/motor_speed</actuator_topic>
+      <actuator_index>0</actuator_index>
+
+      <fluid_density>1027.0</fluid_density>
+
+      <propeller_diameter>0.20</propeller_diameter>
+      <thrust_coefficient>0.004422</thrust_coefficient>
+
+      <max_angular_velocity>200.0</max_angular_velocity>
+
+      <time_constant>0.15</time_constant>
+      <deadband>0.02</deadband>
+      <command_timeout>0.5</command_timeout>
+
+      <!-- Assumes forward is +X -->
+      <axis_x>1.0</axis_x>
+      <axis_y>0.0</axis_y>
+      <axis_z>0.0</axis_z>
+
+    </plugin>
+
+    <plugin
+      filename="gz-sim-odometry-publisher-system"
+      name="gz::sim::systems::OdometryPublisher">
+      <dimensions>3</dimensions>
+    </plugin>
+
+    <!-- <plugin name='linear_battery_ros_plugin' filename='liblinear_battery_ros_plugin.so'>
       <namespace>/</namespace>
       <link_name>battery_link</link_name>
       <battery_name>battery</battery_name>
@@ -166,7 +307,7 @@
         <rotorConstant>4.9e-05</rotorConstant>
       </conversion>
       <robotNamespace>/</robotNamespace>
-    </plugin>
+    </plugin> -->
 <!--    <plugin name='fin0_model' filename='libuuv_fin_ros_plugin.so'>
       <dynamics>
         <type>FirstOrder</type>
@@ -189,7 +330,7 @@
       <joint_name>fin0_joint</joint_name>
       <robotNamespace>/</robotNamespace>
     </plugin> -->
-    <plugin name='glider_slocum_plugin' filename='libuuv_underwater_object_ros_plugin.so'>
+    <!-- <plugin name='glider_slocum_plugin' filename='libuuv_underwater_object_ros_plugin.so'>
       <fluid_density>1027.0</fluid_density>
       <flow_velocity_topic>hydrodynamics/current_velocity</flow_velocity_topic>
       <debug>0</debug>
@@ -218,6 +359,6 @@
         </hydrodynamic_model>
       </link>
       <robotNamespace>/</robotNamespace>
-    </plugin>
+    </plugin> -->
   </model>
 </sdf>

@@ -1,7 +1,0 @@
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/UnderwaterCameraSystem.dir
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/edit_cache.dir
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/rebuild_cache.dir
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/list_install_components.dir
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/install.dir
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/install/local.dir
-/home/carlos/dev/AUV/plugins/underwater_camera_system/build/CMakeFiles/install/strip.dir

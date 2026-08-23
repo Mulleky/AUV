@@ -1,0 +1,93 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 24; 28; 35
+    Fixed Frame: world
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Surface Grid
+      Plane: XY
+      Cell Size: 10
+      Plane Cell Count: 60
+      Enabled: false
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Temperature Field
+      Topic:
+        Value: /environment/temperature_ground_truth
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Color Transformer: RGB8
+      Position Transformer: XYZ
+      Style: Points
+      Size (Pixels): 2
+      Alpha: 0.18
+      Enabled: true
+    - Class: rviz_default_plugins/Marker
+      Name: Temperature Trail and AUV
+      Marker Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /environment/temperature_markers
+      Enabled: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: AUV Temperature Trail
+      Topic:
+        Value: /auv/environment/temperature_trail
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color Transformer: RGB8
+      Position Transformer: XYZ
+      Style: Points
+      Size (Pixels): 6
+      Alpha: 1.0
+      Enabled: true
+    - Class: rviz_default_plugins/Image
+      Name: Raw Camera
+      Topic:
+        Value: /underwater_camera/image
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Enabled: true
+    - Class: rviz_default_plugins/Image
+      Name: Simulated Underwater Camera
+      Topic:
+        Value: /underwater_camera/simulated_image
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Enabled: true
+    - Class: rviz_default_plugins/Image
+      Name: Depth Camera
+      Topic:
+        Value: /underwater_camera/depth_image
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Normalize Range: true
+      Min Value: 0.1
+      Max Value: 20.0
+      Enabled: true
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 420
+      Pitch: 0.65
+      Yaw: 0.78
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: -25
+Window Geometry:
+  Width: 1280
+  Height: 800

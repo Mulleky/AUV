@@ -1,0 +1,59 @@
+name: temperature
+seed: 1171938597
+x_min: -249.956016
+x_max: 249.999059
+y_min: -249.91067
+y_max: 249.946288
+z_min: -54.82477400000016
+z_max: 0.0
+dx: 1.9998202999999999
+dy: 1.999427832
+dz: 0.9968140727272756
+nx: 251
+ny: 251
+nz: 56
+master_seed: 100
+field_seed: 1171938597
+units: degC
+surface_temperature: 22.0
+deep_temperature: 8.0
+thermocline_depth: 12.0
+thermocline_thickness: 3.0
+random_variation: 0.3
+horizontal_correlation_length: 8.0
+vertical_correlation_length: 2.0
+min_value: 6.4617393733319
+max_value: 23.58663949954591
+mean_value: 11.138096380956867
+anomalies:
+- center_x: 60.517489013171
+  center_y: -230.02971531520453
+  center_z: -15.159652387458117
+  depth: 15.159652387458117
+  amplitude: -0.5254853025019977
+  sigma_x: 8.529318832169226
+  sigma_y: 3.550023366682746
+  sigma_z: 2.893866399901848
+- center_x: -3.0332903895645984
+  center_y: 193.23948359260012
+  center_z: -30.70182386188805
+  depth: 30.70182386188805
+  amplitude: -0.6763283352634053
+  sigma_x: 4.957108404660886
+  sigma_y: 3.169750798831839
+  sigma_z: 1.7994794611447196
+- center_x: 80.41878845056081
+  center_y: 217.4979052580504
+  center_z: -9.145111332329456
+  depth: 9.145111332329456
+  amplitude: 0.6795682798618425
+  sigma_x: 6.787216829980778
+  sigma_y: 6.463173537189617
+  sigma_z: 3.9821624904237924
+terrain_surface: terrain_surface.npz
+water_mask: water_mask.npy
+terrain_source_mesh: /home/carlos/dev/PX4-Autopilot/Tools/simulation/gz/models/AxialSeamountPatch/mesh/AxialSeamountPatch_500m.obj
+terrain_world_offset:
+- 0.0
+- 0.0
+- 2250.0
